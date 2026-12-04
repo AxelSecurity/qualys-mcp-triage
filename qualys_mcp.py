@@ -333,6 +333,28 @@ async def cve_impact(cves: list[str], max_hosts: int = 0) -> dict:
     return await asyncio.to_thread(_cve_impact_sync, cves, max_hosts)
 
 
+@mcp.tool()
+async def software_exposure(products: list, include_os: bool = True, max_assets: int = 0) -> dict:
+    """[Investigation] Assets running a product, from the CSAM software inventory — works WITHOUT a QID.
+
+    USE WHEN: an automation must flag assets potentially exposed to a new CVE before Qualys has released
+    a QID or before hosts have been rescanned: search the software inventory (and OS names, where
+    appliances such as "VMware vCenter Server Appliance" appear) by the product names from CVE.org/NVD.
+
+    Parameters:
+        products: list of {"name": "SDDC Manager", "aliases": ["VMware SDDC Manager"], "vendor": "VMware",
+                  "label": "VMware SDDC Manager"} (or plain strings). Use specific product names: a bare
+                  vendor name ("VMware") matches every asset with any product of that vendor.
+        include_os: also match the operating-system name (default true)
+        max_assets: max assets returned per product (0 = all, default); counts are always complete
+
+    Returns: JSON with, per product, the COMPLETE list of matching assets (hostname, IP, OS, last seen) and
+    the matching software entries with installed version and publisher. Versions are NOT compared here:
+    compare them with the vulnerable ranges of the CVE. 'complete' is false if pagination or a request failed."""
+    from qualys.software_exposure import software_exposure as software_exposure_agg
+    return await asyncio.to_thread(software_exposure_agg, products, include_os, max_assets)
+
+
 def main():
     if not BASE_URL:
         raise EnvironmentError(
@@ -344,7 +366,7 @@ def main():
         _log(f"qualys-mcp v0.2.9 — POD={_resolved_pod}  BASE_URL={BASE_URL}  GATEWAY_URL={GATEWAY_URL}")
     else:
         _log(f"qualys-mcp v0.2.9 — BASE_URL={BASE_URL}  GATEWAY_URL={GATEWAY_URL}")
-    _log("9 tools: investigate, assess_risk, check_compliance, plan_remediation, security_overview, reports, cache_status, aws_org_connectors, cve_impact")
+    _log("10 tools: investigate, assess_risk, check_compliance, plan_remediation, security_overview, reports, cache_status, aws_org_connectors, cve_impact, software_exposure")
     if CACHE_MODE == "aggressive":
         warmup = Thread(target=_warmup_vmdr_cache, daemon=True, name="vmdr-cache-warmup")
         warmup.start()
