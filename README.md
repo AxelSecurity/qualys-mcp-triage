@@ -1,10 +1,61 @@
-# Qualys MCP Server
+# Qualys MCP Server — Triage edition
 
-> ⚠️ **Unofficial project.** This is a personal project to showcase the viability of connecting AI assistants to Qualys via the Model Context Protocol. It is not affiliated with, endorsed by, or supported by Qualys, Inc.
+> ⚠️ **Unofficial project.** Not affiliated with, endorsed by, or supported by Qualys, Inc.
 
-An MCP server that connects AI assistants to Qualys security data. **7 workflow tools** covering vulnerability management, cloud security, containers, compliance, remediation, and more. Pure Python, zero config beyond credentials.
+This repository is a fork of **[nelssec/qualys-mcp](https://github.com/nelssec/qualys-mcp)** by Andrew Nelson (MIT). It keeps all the upstream tools and adds what an **automated SOC alert-triage pipeline** needs (for example an n8n workflow that reads security bulletins and assesses CVE impact):
 
-**📖 [Full documentation →](https://qualys-mcp.netlify.app/)**
+- **`cve_impact`** — machine-readable impact for a list of CVEs: QID mapping, KB details and the **complete** list of hosts with open VMDR detections (no sampling).
+- **`software_exposure`** — assets running a product, from the CSAM software inventory, **without needing a QID**: flags potentially exposed assets as soon as a CVE is published, before Qualys releases a detection or hosts are rescanned.
+- VMDR host detection moved to API v4.0; CVE → host lookup no longer requires CSAM.
+
+Everything below the [triage tools](#triage-tools-this-fork) section is the upstream documentation, updated where the fork differs.
+
+**📖 [Upstream documentation →](https://qualys-mcp.netlify.app/)**
+
+## Triage tools (this fork)
+
+### `cve_impact(cves, max_hosts=0)`
+
+| Parameter | Description |
+|-----------|-------------|
+| `cves` | List of CVE IDs. Invalid and duplicate entries are dropped. |
+| `max_hosts` | Max confirmed hosts per CVE. `0` (default) = all hosts. |
+
+Returns, per CVE, `status` (`ok`, `no_qid_mapping` or `error`), the QIDs with KB details (severity, CVSS, QDS, threat intel, ransomware, patch, solution) and `confirmedHosts` (`hostCount`, `hosts`, `lookupOk`). A `summary` gives the unique affected hosts across all CVEs and the CVEs whose lookup failed.
+
+Confirmed hosts come from VMDR detections (New / Active / Re-Opened), so they exist only once Qualys has released a QID **and** the host has been assessed since (scan or Cloud Agent). `no_qid_mapping` means it is too early for detections: use `software_exposure`.
+
+### `software_exposure(products, include_os=True, max_assets=0)`
+
+| Parameter | Description |
+|-----------|-------------|
+| `products` | List of `{"name", "aliases", "vendor", "label"}` objects or plain strings, e.g. `{"name": "TeamViewer", "vendor": "TeamViewer"}`. |
+| `include_os` | Also match the operating-system name (default `true`). Appliances such as *VMware vCenter Server Appliance* appear only there. |
+| `max_assets` | Max assets returned per product. `0` (default) = all. Counts are always complete. |
+
+For each product it searches CSAM `software.name CONTAINS <term>` (and `operatingSystem.name`, if enabled) for the name and every alias, follows cursor pagination to the end and de-duplicates by asset. It returns:
+
+- per product: `assetCount`, `softwareMatchCount`, `osMatchCount`, `complete` (false if a page failed or the page cap was hit), `errors`;
+- per asset: hostname, IP, OS, last seen and only the **matching** software entries, each with `version`, `build` (full version from CSAM `update`), `publisher` and `discoverySources`.
+
+**Versions are not compared by the server**: the caller holds the vulnerable ranges (CVE.org / NVD) and should compare the full `build`, check the platform (a Linux-only CVE does not hit Windows assets) and treat the result as *potential* exposure until VMDR confirms it.
+
+Tips:
+
+- Use specific product names. A bare vendor name ("VMware") matches every product of that vendor; a generic term ("vCenter") also matches "vCenter Converter".
+- Entries found only by the IP Scanner have less reliable versions than Cloud Agent ones.
+- Linux distributions backport fixes without changing the upstream version, so package versions can look vulnerable after patching.
+- Requires the CSAM module. `SOFTWARE_EXPOSURE_MAX_PAGES` (default 200 pages × 100 assets) caps each search; `CSAM_SOFTWARE_FIELD` / `CSAM_OS_FIELD` override the filter fields.
+
+### Install this fork
+
+`uvx qualys-mcp` and `pip install qualys-mcp` install the **upstream** package from PyPI, which does not include these tools. Install from this repository instead:
+
+```bash
+uvx --from git+https://github.com/AxelSecurity/qualys-mcp-triage qualys-mcp
+```
+
+or build the Docker image from a clone (see [Run with Docker](#run-with-docker-streamable-http)).
 
 ## What's new in v0.2.9
 
@@ -86,7 +137,7 @@ See **[docs/DOCKER.md](docs/DOCKER.md)** for the full guide: environment variabl
 
 ## Tools
 
-7 workflow tools that intelligently dispatch to 42 internal aggregators across all Qualys modules. Each tool handles routing, concurrent API calls, cross-domain correlation, and response synthesis automatically.
+7 workflow tools that intelligently dispatch to 42 internal aggregators across all Qualys modules, plus three single-purpose tools (the last two added by this fork). Each tool handles routing, concurrent API calls, cross-domain correlation, and response synthesis automatically.
 
 | Tool | What it answers |
 |------|----------------|
@@ -97,6 +148,9 @@ See **[docs/DOCKER.md](docs/DOCKER.md)** for the full guide: environment variabl
 | `security_overview` | Daily/weekly/monthly briefing — scanner health, scan status, vulnerability findings |
 | `reports` | Generate, list, download, and manage Qualys reports |
 | `cache_status` | View and clear API caches |
+| `aws_org_connectors` | AWS Organization connectors: sync state, attached accounts, capabilities |
+| `cve_impact` | Structured impact for a list of CVEs: QIDs, KB details, complete list of hosts with VMDR detections |
+| `software_exposure` | Assets running a product from the CSAM software inventory, without a QID |
 
 ### Key Parameters
 
@@ -174,7 +228,7 @@ See **[docs/DOCKER.md](docs/DOCKER.md)** for the full guide: environment variabl
 ## Architecture
 
 ```
-AI Assistant → qualys_mcp.py (7 tools) → workflows/ (dispatch + synthesis) → aggregators.py (42 functions) → api.py (HTTP + caching) → Qualys APIs
+AI Assistant → qualys_mcp.py (10 tools) → workflows/ (dispatch + synthesis) → aggregators.py (42 functions) → api.py (HTTP + caching) → Qualys APIs
 ```
 
 Each workflow tool:
@@ -215,9 +269,9 @@ python -m eval --quick
 ## Testing
 
 ```bash
-# Unit tests (282 tests)
+# Unit tests (418 tests)
 pip install pytest
-pytest tests/ --ignore=tests/conversations -q
+QUALYS_MCP_CACHE_DIR=$(mktemp -d) pytest tests/ --ignore=tests/conversations -q
 
 # Smoke test
 bash test_tools.sh fast
@@ -243,4 +297,6 @@ bash test_tools.sh fast
 
 ## License
 
-MIT - Copyright (c) 2026 Andrew Nelson
+MIT - Copyright (c) 2025-2026 Andrew Nelson. See [LICENSE](LICENSE).
+
+Fork changes (`cve_impact`, `software_exposure`, VMDR v4.0 host lookup) are released under the same license.
