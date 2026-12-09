@@ -46,6 +46,7 @@ Issues = "https://github.com/nelssec/qualys-mcp/issues"
 
 [project.scripts]
 qualys-mcp = "qualys_mcp:main"
+qualys-inventory = "qualys.inventory.service:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["qualys", "."]

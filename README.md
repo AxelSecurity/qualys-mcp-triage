@@ -47,6 +47,45 @@ Tips:
 - Linux distributions backport fixes without changing the upstream version, so package versions can look vulnerable after patching.
 - Requires the CSAM module. `SOFTWARE_EXPOSURE_MAX_PAGES` (default 200 pages × 100 assets) caps each search; `CSAM_SOFTWARE_FIELD` / `CSAM_OS_FIELD` override the filter fields.
 
+### `qualys-inventory` — local software-inventory index (separate service)
+
+A live CSAM search for a widespread product (e.g. *.NET Framework*, installed on most Windows hosts) pulls tens of thousands of software lists and can exhaust the CSAM rate limit (300 calls/hour per API user). `qualys-inventory` keeps a **local SQLite copy** of the CSAM software inventory and answers the same question in milliseconds, with no Qualys call at alert time.
+
+It ships in the same image, with its own entrypoint, and runs as a second container:
+
+- **Initial load**: every asset with its software list (≈ 360 calls for 36,000 assets, about 4 hours at the default budget). Resumable: the cursor is saved, so a restart continues where it stopped.
+- **Incremental update** every `INVENTORY_SYNC_HOURS` (default 4): only assets whose software changed (`software.lastUpdated GREATER <last run − 1 h>`).
+- **Full re-sync** every `INVENTORY_FULL_RESYNC_DAYS` (default 7) to drop deleted assets.
+- **Self-throttling**: at most `INVENTORY_MAX_CALLS_PER_HOUR` calls (default 100), and it pauses while Qualys reports `X-RateLimit-Remaining <= INVENTORY_RESERVE_CALLS` (default 100), so calls stay available for qualys-mcp, which uses the same API user. On HTTP 429 it waits for the window to reset.
+
+HTTP API (internal network only; `Authorization: Bearer <INVENTORY_AUTH_TOKEN or MCP_AUTH_TOKEN>`):
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /status` | Index size, `indexComplete`, `inventoryAsOf`, initial-load progress, last error, sync state, calls used in the last hour, why the worker is waiting. |
+| `POST /exposure` | Body `{"products": [...], "include_os": true, "max_assets": 0}`. Same input and output as `software_exposure`, plus `source: "index"`, `indexComplete` and `inventoryAsOf`. While the initial load is running `indexComplete` is false and every product is marked incomplete. |
+| `POST /sync` | Start an incremental update now. |
+
+Compose (same image as qualys-mcp):
+
+```yaml
+  qualys-inventory:
+    image: qualys-mcp:latest
+    entrypoint: ["/app/venv/bin/qualys-inventory"]
+    env_file: [./qualys.env]          # same QUALYS_* credentials and MCP_AUTH_TOKEN
+    environment:
+      INVENTORY_SYNC_HOURS: "4"
+      INVENTORY_MAX_CALLS_PER_HOUR: "100"
+      INVENTORY_RESERVE_CALLS: "100"
+    volumes:
+      - qualys_inventory:/data/inventory
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+```
+
+Other settings: `INVENTORY_DB` (default `/data/inventory/inventory.sqlite`), `INVENTORY_PORT` (default `MCP_PORT`, 8000), `INVENTORY_FULL_RESYNC_DAYS` (`0` = never), `INVENTORY_INCREMENTAL_FIELD` (default `software.lastUpdated`).
+
 ### Install this fork
 
 `uvx qualys-mcp` and `pip install qualys-mcp` install the **upstream** package from PyPI, which does not include these tools. Install from this repository instead:
@@ -269,7 +308,7 @@ python -m eval --quick
 ## Testing
 
 ```bash
-# Unit tests (418 tests)
+# Unit tests (435 tests)
 pip install pytest
 QUALYS_MCP_CACHE_DIR=$(mktemp -d) pytest tests/ --ignore=tests/conversations -q
 

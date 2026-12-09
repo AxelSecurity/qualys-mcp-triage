@@ -697,6 +697,23 @@ def _api_get_inner(url, gateway, timeout, not_found_ok, server_error_sentinel):
     return None
 
 
+def csam_next_cursor(data, page, previous=None):
+    """Cursor for the next CSAM search page.
+
+    CSAM does not return assets ordered by id, so the last asset of the page is NOT a valid
+    cursor (it makes the next page repeat most of the current one). The response carries
+    `lastSeenAssetId` (the highest id served so far); fall back to the highest id in the page.
+    Returns None when the cursor would not advance (stops runaway pagination).
+    """
+    cur = (data or {}).get("lastSeenAssetId")
+    if cur is None:
+        ids = [a.get("assetId") for a in page or [] if isinstance(a.get("assetId"), int)]
+        cur = max(ids) if ids else None
+    if cur is None or (previous is not None and str(cur) == str(previous)):
+        return None
+    return cur
+
+
 def _csam_request(url, body, timeout=30):
     """POST to a CSAM endpoint with retry logic for 429/503/502."""
     _perf_log("api_call", provider="csam", endpoint=url.split("?")[0])
@@ -1363,7 +1380,10 @@ def csam_search(filters=None, limit=100, fields=None, fetch_all=False):
             pages += 1
             if not data.get('hasMore'):
                 break
-            last_id = assets[-1].get('assetId')
+            last_id = csam_next_cursor(data, assets, last_id)
+            if last_id is None:
+                _log("CSAM search: pagination cursor did not advance; stopping")
+                break
         if pages > 1:
             _log(f"CSAM search: fetched {len(all_assets)} assets across {pages} pages")
         result = all_assets[:limit] if not fetch_all else all_assets
@@ -2111,7 +2131,9 @@ def fetch_all_eol(eol_type, limit=0, max_pages=0, cutoff_date=None):
                 pages += 1
                 if not data.get('hasMore'):
                     break
-                last_id = assets[-1].get('assetId')
+                last_id = csam_next_cursor(data, assets, last_id)
+                if last_id is None:
+                    break
         except Exception:
             break
 

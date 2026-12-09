@@ -11,7 +11,7 @@ COPY qualys_mcp.py ./
 COPY qualys/ ./qualys/
 RUN python -m venv /app/venv \
     && /app/venv/bin/pip install --no-cache-dir . \
-    && mkdir -p /data/cache
+    && mkdir -p /data/cache /data/inventory
 
 # Runtime: distroless-style Wolfi image — no shell, no pip, nonroot (uid 65532).
 FROM cgr.dev/chainguard/python:latest
@@ -21,7 +21,7 @@ ENV MCP_TRANSPORT=http \
     QUALYS_MCP_CACHE_DIR=/data/cache
 COPY --from=builder --chown=65532:65532 /app/venv /app/venv
 COPY --from=builder --chown=65532:65532 /data /data
-VOLUME /data/cache
+VOLUME ["/data/cache", "/data/inventory"]
 EXPOSE 8000
 # Healthy = server accepts connections. Any HTTP status (incl. 401/406) proves
 # liveness without needing the customer's auth token; only a connection-level

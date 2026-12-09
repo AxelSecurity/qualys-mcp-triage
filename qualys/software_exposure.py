@@ -58,9 +58,9 @@ def _csam_search_all(filters, fields):
         pages += 1
         if not page or not data.get("hasMore"):
             return assets, True, None
-        last_id = page[-1].get("assetId")
+        last_id = api.csam_next_cursor(data, page, last_id)
         if last_id is None:
-            return assets, False, "pagination cursor missing"
+            return assets, False, "pagination cursor missing or not advancing"
 
 
 def _terms(product):
